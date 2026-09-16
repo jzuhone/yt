@@ -1,3 +1,5 @@
+from functools import partial
+
 import numpy as np
 
 from yt.data_objects.index_subobjects.unstructured_mesh import SemiStructuredMesh
@@ -314,6 +316,78 @@ class CartesianCoordinateHandler(CoordinateHandler):
             arc_length, plot_values = _sample_ray(ray, npoints, field)
         return arc_length, plot_values
 
+    @staticmethod
+    def _sph_particle_args(chunk, ptype, px_name, py_name, pz_name):
+        return (
+            chunk[ptype, px_name].to("code_length"),
+            chunk[ptype, py_name].to("code_length"),
+            chunk[ptype, pz_name].to("code_length"),
+            chunk[ptype, "smoothing_length"].to("code_length"),
+            chunk[ptype, "mass"].to("code_mass"),
+            chunk[ptype, "density"].to("code_density"),
+        )
+
+    def _sph_deposit(
+        self,
+        kernel_func,
+        buff,
+        mask_uint8,
+        quantity_fn,
+        *,
+        data_source,
+        proj_reg,
+        ptype,
+        px_name,
+        py_name,
+        pz_name,
+        bnds3,
+        _periodic,
+        period3,
+        kernel_name,
+        weight_fn=None,
+        units_fields=(),
+    ):
+        # Shared chunk-loop for the scalar (pixelize_sph_kernel_projection) and
+        # vector (pixelize_sph_kernel_projection_vector) SPH projection kernels,
+        # which share an identical call signature apart from the
+        # dimensionality of buff/quantity_to_smooth. Bind the invariant
+        # (data_source, proj_reg, ptype, ..., kernel_name) arguments once per
+        # caller with functools.partial to keep call sites short.
+        check_period = _periodic.astype("int")
+        for chunk in proj_reg.chunks([], "io"):
+            for uf in units_fields:
+                data_source._initialize_projected_units([uf], chunk)
+            kwargs = {}
+            if weight_fn is not None:
+                kwargs["weight_field"] = weight_fn(chunk)
+            kernel_func(
+                buff,
+                mask_uint8,
+                *self._sph_particle_args(chunk, ptype, px_name, py_name, pz_name),
+                quantity_fn(chunk),
+                bnds3,
+                _check_period=check_period,
+                period=period3,
+                kernel_name=kernel_name,
+                **kwargs,
+            )
+
+    @staticmethod
+    def _normalize_sph_projection(buff, weight_buff, moment, buff2=None):
+        # Handles both the scalar (buff.ndim == 2) and vector
+        # (buff.ndim == 3, trailing component axis) SPH projection cases.
+        if buff.ndim == 2:
+            normalization_2d_utility(buff, weight_buff)
+            if moment == 2:
+                normalization_2d_utility(buff2, weight_buff)
+                buff[...] = compute_stddev_image(buff2, buff)
+        else:
+            for m in range(buff.shape[-1]):
+                normalization_2d_utility(buff[:, :, m], weight_buff)
+                if moment == 2:
+                    normalization_2d_utility(buff2[:, :, m], weight_buff)
+                    buff[:, :, m] = compute_stddev_image(buff2[:, :, m], buff[:, :, m])
+
     def _ortho_pixelize(
         self, data_source, field, bounds, size, antialias, dim, periodic
     ):
@@ -452,24 +526,27 @@ class CartesianCoordinateHandler(CoordinateHandler):
 
                 buff = np.zeros(size, dtype="float64")
                 mask_uint8 = np.zeros_like(buff, dtype="uint8")
+                deposit = partial(
+                    self._sph_deposit,
+                    data_source=data_source,
+                    proj_reg=proj_reg,
+                    ptype=ptype,
+                    px_name=px_name,
+                    py_name=py_name,
+                    pz_name=pz_name,
+                    bnds3=bnds3,
+                    _periodic=_periodic,
+                    period3=period3,
+                    kernel_name=kernel_name,
+                )
                 if weight is None:
-                    for chunk in proj_reg.chunks([], "io"):
-                        data_source._initialize_projected_units([field], chunk)
-                        pixelize_sph_kernel_projection(
-                            buff,
-                            mask_uint8,
-                            chunk[ptype, px_name].to("code_length"),
-                            chunk[ptype, py_name].to("code_length"),
-                            chunk[ptype, pz_name].to("code_length"),
-                            chunk[ptype, "smoothing_length"].to("code_length"),
-                            chunk[ptype, "mass"].to("code_mass"),
-                            chunk[ptype, "density"].to("code_density"),
-                            chunk[field].in_units(ounits),
-                            bnds3,
-                            _check_period=_periodic.astype("int"),
-                            period=period3,
-                            kernel_name=kernel_name,
-                        )
+                    deposit(
+                        pixelize_sph_kernel_projection,
+                        buff,
+                        mask_uint8,
+                        lambda chunk: chunk[field].in_units(ounits),
+                        units_fields=(field,),
+                    )
                     # We use code length here, but to get the path length right
                     # we need to multiply by the conversion factor between
                     # code length and the unit system's length unit
@@ -485,72 +562,39 @@ class CartesianCoordinateHandler(CoordinateHandler):
                     buff = np.zeros(size, dtype="float64")
                     mask_uint8 = np.zeros_like(buff, dtype="uint8")
                     wounits = data_source.ds.field_info[weight].output_units
-                    for chunk in proj_reg.chunks([], "io"):
-                        data_source._initialize_projected_units([field], chunk)
-                        data_source._initialize_projected_units([weight], chunk)
-                        pixelize_sph_kernel_projection(
-                            buff,
-                            mask_uint8,
-                            chunk[ptype, px_name].to("code_length"),
-                            chunk[ptype, py_name].to("code_length"),
-                            chunk[ptype, pz_name].to("code_length"),
-                            chunk[ptype, "smoothing_length"].to("code_length"),
-                            chunk[ptype, "mass"].to("code_mass"),
-                            chunk[ptype, "density"].to("code_density"),
-                            chunk[field].in_units(ounits),
-                            bnds3,
-                            _check_period=_periodic.astype("int"),
-                            period=period3,
-                            weight_field=chunk[weight].in_units(wounits),
-                            kernel_name=kernel_name,
-                        )
+                    deposit(
+                        pixelize_sph_kernel_projection,
+                        buff,
+                        mask_uint8,
+                        lambda chunk: chunk[field].in_units(ounits),
+                        weight_fn=lambda chunk: chunk[weight].in_units(wounits),
+                        units_fields=(field, weight),
+                    )
                     mylog.info(
                         "Making a fixed resolution buffer of (%s) %d by %d",
                         weight,
                         size[0],
                         size[1],
                     )
-                    for chunk in proj_reg.chunks([], "io"):
-                        data_source._initialize_projected_units([weight], chunk)
-                        pixelize_sph_kernel_projection(
-                            weight_buff,
-                            mask_uint8,
-                            chunk[ptype, px_name].to("code_length"),
-                            chunk[ptype, py_name].to("code_length"),
-                            chunk[ptype, pz_name].to("code_length"),
-                            chunk[ptype, "smoothing_length"].to("code_length"),
-                            chunk[ptype, "mass"].to("code_mass"),
-                            chunk[ptype, "density"].to("code_density"),
-                            chunk[weight].in_units(wounits),
-                            bnds3,
-                            _check_period=_periodic.astype("int"),
-                            period=period3,
-                            kernel_name=kernel_name,
-                        )
-                    normalization_2d_utility(buff, weight_buff)
+                    deposit(
+                        pixelize_sph_kernel_projection,
+                        weight_buff,
+                        mask_uint8,
+                        lambda chunk: chunk[weight].in_units(wounits),
+                        units_fields=(weight,),
+                    )
+                    buff2 = None
                     if moment == 2:
                         buff2 = np.zeros(size, dtype="float64")
-                        for chunk in proj_reg.chunks([], "io"):
-                            data_source._initialize_projected_units([field], chunk)
-                            data_source._initialize_projected_units([weight], chunk)
-                            pixelize_sph_kernel_projection(
-                                buff2,
-                                mask_uint8,
-                                chunk[ptype, px_name].to("code_length"),
-                                chunk[ptype, py_name].to("code_length"),
-                                chunk[ptype, pz_name].to("code_length"),
-                                chunk[ptype, "smoothing_length"].to("code_length"),
-                                chunk[ptype, "mass"].to("code_mass"),
-                                chunk[ptype, "density"].to("code_density"),
-                                chunk[field].in_units(ounits) ** 2,
-                                bnds3,
-                                _check_period=_periodic.astype("int"),
-                                period=period3,
-                                weight_field=chunk[weight].in_units(wounits),
-                                kernel_name=kernel_name,
-                            )
-                        normalization_2d_utility(buff2, weight_buff)
-                        buff = compute_stddev_image(buff2, buff)
+                        deposit(
+                            pixelize_sph_kernel_projection,
+                            buff2,
+                            mask_uint8,
+                            lambda chunk: chunk[field].in_units(ounits) ** 2,
+                            weight_fn=lambda chunk: chunk[weight].in_units(wounits),
+                            units_fields=(field, weight),
+                        )
+                    self._normalize_sph_projection(buff, weight_buff, moment, buff2)
                 mask = mask_uint8.astype("bool")
             elif isinstance(data_source, YTSlice):
                 smoothing_style = getattr(self.ds, "sph_smoothing_style", "scatter")
@@ -712,20 +756,10 @@ class CartesianCoordinateHandler(CoordinateHandler):
         # Projection of a vector-valued SPH field.  All components are smoothed
         # onto an (nx, ny, ncomp) buffer in a single pass over the particles via
         # pixelize_sph_kernel_projection_vector, then weighted/normalized
-        # component-by-component.  Mirrors the scalar SPH projection branch in
-        # _ortho_pixelize (including the final transpose), but keeps the trailing
-        # component axis.
-        check_period = _periodic.astype("int")
-
-        def sph_args(chunk):
-            return (
-                chunk[ptype, px_name].to("code_length"),
-                chunk[ptype, py_name].to("code_length"),
-                chunk[ptype, pz_name].to("code_length"),
-                chunk[ptype, "smoothing_length"].to("code_length"),
-                chunk[ptype, "mass"].to("code_mass"),
-                chunk[ptype, "density"].to("code_density"),
-            )
+        # component-by-component.  Shares its chunk-loop and normalization logic
+        # with the scalar SPH projection branch in _ortho_pixelize via
+        # _sph_deposit / _normalize_sph_projection, and mirrors that branch's
+        # final transpose while keeping the trailing component axis.
 
         # the number of components is read from the first chunk that has data
         ncomp = 1
@@ -740,20 +774,28 @@ class CartesianCoordinateHandler(CoordinateHandler):
 
         buff = np.zeros((size[0], size[1], ncomp), dtype="float64")
         mask_uint8 = np.zeros(size, dtype="uint8")
+        deposit = partial(
+            self._sph_deposit,
+            data_source=data_source,
+            proj_reg=proj_reg,
+            ptype=ptype,
+            px_name=px_name,
+            py_name=py_name,
+            pz_name=pz_name,
+            bnds3=bnds3,
+            _periodic=_periodic,
+            period3=period3,
+            kernel_name=kernel_name,
+        )
 
         if weight is None:
-            for chunk in proj_reg.chunks([], "io"):
-                data_source._initialize_projected_units([field], chunk)
-                pixelize_sph_kernel_projection_vector(
-                    buff,
-                    mask_uint8,
-                    *sph_args(chunk),
-                    vector_quantity(chunk),
-                    bnds3,
-                    _check_period=check_period,
-                    period=period3,
-                    kernel_name=kernel_name,
-                )
+            deposit(
+                pixelize_sph_kernel_projection_vector,
+                buff,
+                mask_uint8,
+                vector_quantity,
+                units_fields=(field,),
+            )
             # convert the code-length path length to the unit system's length
             default_path_length_unit = data_source.ds.unit_system["length"]
             dl_conv = data_source.ds.quan(1.0, "code_length").to(
@@ -763,53 +805,33 @@ class CartesianCoordinateHandler(CoordinateHandler):
         else:
             weight_buff = np.zeros(size, dtype="float64")
             wounits = data_source.ds.field_info[weight].output_units
-            for chunk in proj_reg.chunks([], "io"):
-                data_source._initialize_projected_units([field], chunk)
-                data_source._initialize_projected_units([weight], chunk)
-                pixelize_sph_kernel_projection_vector(
-                    buff,
-                    mask_uint8,
-                    *sph_args(chunk),
-                    vector_quantity(chunk),
-                    bnds3,
-                    _check_period=check_period,
-                    period=period3,
-                    weight_field=chunk[weight].in_units(wounits),
-                    kernel_name=kernel_name,
-                )
-            for chunk in proj_reg.chunks([], "io"):
-                data_source._initialize_projected_units([weight], chunk)
-                pixelize_sph_kernel_projection(
-                    weight_buff,
-                    mask_uint8,
-                    *sph_args(chunk),
-                    chunk[weight].in_units(wounits),
-                    bnds3,
-                    _check_period=check_period,
-                    period=period3,
-                    kernel_name=kernel_name,
-                )
-            for m in range(ncomp):
-                normalization_2d_utility(buff[:, :, m], weight_buff)
+            deposit(
+                pixelize_sph_kernel_projection_vector,
+                buff,
+                mask_uint8,
+                vector_quantity,
+                weight_fn=lambda chunk: chunk[weight].in_units(wounits),
+                units_fields=(field, weight),
+            )
+            deposit(
+                pixelize_sph_kernel_projection,
+                weight_buff,
+                mask_uint8,
+                lambda chunk: chunk[weight].in_units(wounits),
+                units_fields=(weight,),
+            )
+            buff2 = None
             if moment == 2:
                 buff2 = np.zeros((size[0], size[1], ncomp), dtype="float64")
-                for chunk in proj_reg.chunks([], "io"):
-                    data_source._initialize_projected_units([field], chunk)
-                    data_source._initialize_projected_units([weight], chunk)
-                    pixelize_sph_kernel_projection_vector(
-                        buff2,
-                        mask_uint8,
-                        *sph_args(chunk),
-                        vector_quantity(chunk) ** 2,
-                        bnds3,
-                        _check_period=check_period,
-                        period=period3,
-                        weight_field=chunk[weight].in_units(wounits),
-                        kernel_name=kernel_name,
-                    )
-                for m in range(ncomp):
-                    normalization_2d_utility(buff2[:, :, m], weight_buff)
-                    buff[:, :, m] = compute_stddev_image(buff2[:, :, m], buff[:, :, m])
+                deposit(
+                    pixelize_sph_kernel_projection_vector,
+                    buff2,
+                    mask_uint8,
+                    lambda chunk: vector_quantity(chunk) ** 2,
+                    weight_fn=lambda chunk: chunk[weight].in_units(wounits),
+                    units_fields=(field, weight),
+                )
+            self._normalize_sph_projection(buff, weight_buff, moment, buff2)
 
         mask = mask_uint8.astype("bool")
         # match the orientation produced by the scalar SPH projection branch,
