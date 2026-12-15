@@ -56,7 +56,7 @@ class GAMERHierarchy(GridIndex):
         if self._group_particle is not None:
             for ptype in self.dataset._particle_type_ids:
                 for v in self._group_particle.keys():
-                    if v in particle_field_exclusions[ptype]:
+                    if v in particle_field_exclusions.get(ptype, {}):
                         continue
                     elif ptype != "io" and v.startswith("Mesh"):
                         continue

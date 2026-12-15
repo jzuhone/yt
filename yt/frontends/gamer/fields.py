@@ -60,7 +60,7 @@ class GAMERFieldInfo(FieldInfoContainer):
         ("ParHalo", ("", ["particle_halo"], None)),
         ("ParFlag", ("", ["particle_flag"], None)),
         ("MeshDens", (rho_units, ["particle_density"], None)),
-        ("MeshPres", (erg_units, ["particle_pressure"], None)),
+        ("MeshPres", (pre_units, ["particle_pressure"], None)),
         ("MeshVelX", (vel_units, ["particle_velocity_x"], None)),
         ("MeshVelY", (vel_units, ["particle_velocity_y"], None)),
         ("MeshVelZ", (vel_units, ["particle_velocity_z"], None)),
