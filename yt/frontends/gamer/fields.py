@@ -32,6 +32,7 @@ class GAMERFieldInfo(FieldInfoContainer):
         ("Mach", ("dimensionless", ["mach_number"], None)),
         ("Cs", (vel_units, ["sound_speed"], None)),
         ("DivVel", ("1/code_time", ["velocity_divergence"], None)),
+        ("ShockMach", ("", ["shock_mach"], None)),
         # MHD fields on disk (CC=cell-centered)
         ("CCMagX", (b_units, [], "B_x")),
         ("CCMagY", (b_units, [], "B_y")),
@@ -58,6 +59,15 @@ class GAMERFieldInfo(FieldInfoContainer):
         ("ParPot", (pot_units, ["particle_gravitational_potential"], None)),
         ("ParHalo", ("", ["particle_halo"], None)),
         ("ParFlag", ("", ["particle_flag"], None)),
+        ("MeshDens", (rho_units, ["particle_density"], None)),
+        ("MeshPres", (erg_units, ["particle_pressure"], None)),
+        ("MeshVelX", (vel_units, ["particle_velocity_x"], None)),
+        ("MeshVelY", (vel_units, ["particle_velocity_y"], None)),
+        ("MeshVelZ", (vel_units, ["particle_velocity_z"], None)),
+        ("MeshMagX", (b_units, ["particle_magnetic_field_x"], None)),
+        ("MeshMagY", (b_units, ["particle_magnetic_field_y"], None)),
+        ("MeshMagZ", (b_units, ["particle_magnetic_field_z"], None)),
+
     )
 
     def __init__(self, ds, field_list):
@@ -451,6 +461,11 @@ class GAMERFieldInfo(FieldInfoContainer):
         # magnetic field aliases --> magnetic_field_x/y/z
         if self.ds.mhd:
             setup_magnetic_field_aliases(self, "gamer", [f"CCMag{v}" for v in "XYZ"])
+
+        # shock dissipation
+        self.alias(("gas", "shock_dissipation_rate"),
+                   ("gamer","ShockDiss"),
+                   units=unit_system["energy"]/unit_system["length"]**2/unit_system["time"])
 
     def setup_particle_fields(self, ptype):
         super().setup_particle_fields(ptype)
