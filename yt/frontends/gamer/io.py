@@ -39,57 +39,54 @@ class IOHandlerGAMER(BaseIOHandler):
         self.patch_size = ds.parameters["PatchSize"] * ds.refine_by
         self.pgroup = ds.refine_by**3  # number of patches in a patch group
 
+    def _particle_type_mask(self, ptype, start, end):
+        type_id = self.ds._particle_type_ids[ptype]
+        if type_id is None:
+            return None
+        return self._group_particle["ParType"][start:end] == type_id
+
+    def _read_particle_positions(self, ptype, start, end):
+        gp = self._group_particle
+        pos = [
+            np.asarray(gp[f"ParPos{ax}"][start:end], dtype=self._field_dtype)
+            for ax in "XYZ"
+        ]
+        tmask = self._particle_type_mask(ptype, start, end)
+        if tmask is not None:
+            pos = [p[tmask] for p in pos]
+        return pos, tmask
+
     def _read_particle_coords(self, chunks, ptf):
         chunks = list(chunks)  # generator --> list
         p_idx = self.ds.index._particle_indices
-
-        # shortcuts
-        par_posx = self._group_particle["ParPosX"]
-        par_posy = self._group_particle["ParPosY"]
-        par_posz = self._group_particle["ParPosZ"]
-
-        # currently GAMER does not support multiple particle types
-        assert len(ptf) == 1
-        ptype = list(ptf.keys())[0]
 
         for chunk in chunks:
             for g1, g2 in particle_sequences(chunk.objs):
                 start = p_idx[g1.id]
                 end = p_idx[g2.id + 1]
-                x = np.asarray(par_posx[start:end], dtype=self._field_dtype)
-                y = np.asarray(par_posy[start:end], dtype=self._field_dtype)
-                z = np.asarray(par_posz[start:end], dtype=self._field_dtype)
-                yield ptype, (x, y, z), 0.0
+                for ptype in ptf:
+                    (x, y, z), _ = self._read_particle_positions(ptype, start, end)
+                    yield ptype, (x, y, z), 0.0
 
     def _read_particle_fields(self, chunks, ptf, selector):
         chunks = list(chunks)  # generator --> list
         p_idx = self.ds.index._particle_indices
 
-        # shortcuts
-        par_posx = self._group_particle["ParPosX"]
-        par_posy = self._group_particle["ParPosY"]
-        par_posz = self._group_particle["ParPosZ"]
-
-        # currently GAMER does not support multiple particle types
-        assert len(ptf) == 1
-        ptype = list(ptf.keys())[0]
-        pfields = ptf[ptype]
-
         for chunk in chunks:
             for g1, g2 in particle_sequences(chunk.objs):
                 start = p_idx[g1.id]
                 end = p_idx[g2.id + 1]
-                x = np.asarray(par_posx[start:end], dtype=self._field_dtype)
-                y = np.asarray(par_posy[start:end], dtype=self._field_dtype)
-                z = np.asarray(par_posz[start:end], dtype=self._field_dtype)
+                for ptype, pfields in ptf.items():
+                    (x, y, z), tmask = self._read_particle_positions(ptype, start, end)
+                    mask = selector.select_points(x, y, z, 0.0)
+                    if mask is None:
+                        continue
 
-                mask = selector.select_points(x, y, z, 0.0)
-                if mask is None:
-                    continue
-
-                for field in pfields:
-                    data = self._group_particle[field][start:end]
-                    yield (ptype, field), data[mask]
+                    for field in pfields:
+                        data = self._group_particle[field][start:end]
+                        if tmask is not None:
+                            data = data[tmask]
+                        yield (ptype, field), data[mask]
 
     def _read_fluid_selection(self, chunks, selector, fields, size):
         chunks = list(chunks)  # generator --> list

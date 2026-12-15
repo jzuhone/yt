@@ -11,7 +11,11 @@ from yt.geometry.grid_geometry_handler import GridIndex
 from yt.utilities.cosmology import Cosmology
 from yt.utilities.file_handler import HDF5FileHandler
 
-from .definitions import geometry_parameters
+from .definitions import (
+    geometry_parameters,
+    particle_field_exclusions,
+    particle_type_names,
+)
 from .fields import GAMERFieldInfo
 
 
@@ -50,7 +54,20 @@ class GAMERHierarchy(GridIndex):
 
         # particle fields
         if self._group_particle is not None:
-            self.field_list += [("io", v) for v in self._group_particle.keys()]
+            for ptype in self.dataset._particle_type_ids:
+                for v in self._group_particle.keys():
+                    if v in particle_field_exclusions[ptype]:
+                        continue
+                    elif ptype != "io" and v.startswith("Mesh"):
+                        continue
+                    self.field_list.append((ptype, v))
+
+    def _get_particle_type_counts(self):
+        ids = self.dataset._particle_type_ids
+        counts = self.dataset.parameters.get("Par_NParType")
+        if counts is None or None in ids.values():
+            return super()._get_particle_type_counts()
+        return {ptype: int(counts[i]) for ptype, i in ids.items()}
 
     def _count_grids(self):
         # count the total number of patches at all levels
@@ -198,6 +215,7 @@ class GAMERDataset(Dataset):
     _group_grid = None
     _group_particle = None
     _debug = False  # debug mode for the GAMER frontend
+    _particle_type_ids = None
 
     def __init__(
         self,
@@ -359,9 +377,28 @@ class GAMERDataset(Dataset):
             # set dummy value of mu here to avoid more complicated workarounds later
             self.mu = 1.0
 
+        self._particle_type_ids = self._detect_particle_types()
+        if self._particle_type_ids:
+            self.particle_types = tuple(self._particle_type_ids)
+            self.particle_types_raw = self.particle_types
+
         # old data format (version < 2210) did not contain any information of code units
         self.opt_unit = self.parameters.get("Opt__Unit", 0)
         self.geometry = Geometry(geometry_parameters[parameters.get("Coordinate", 1)])
+
+    def _detect_particle_types(self):
+        # maps each particle type name to its integer ID in the "ParType" array;
+        # files without per-type counts expose a single unfiltered "io" type
+        if self._group_particle is None:
+            return {}
+        counts = self.parameters.get("Par_NParType")
+        if counts is None or "ParType" not in self._group_particle:
+            return {"io": None}
+        return {
+            particle_type_names.get(i, f"par_type_{i}"): i
+            for i, n in enumerate(np.atleast_1d(counts))
+            if n > 0
+        }
 
     @classmethod
     def _is_valid(cls, filename: str, *args, **kwargs) -> bool:
