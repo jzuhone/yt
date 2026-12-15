@@ -53,6 +53,11 @@ class GAMERFieldInfo(FieldInfoContainer):
         ("ParVelY", ("code_velocity", ["particle_velocity_y"], None)),
         ("ParVelZ", ("code_velocity", ["particle_velocity_z"], None)),
         ("ParCreTime", ("code_time", ["particle_creation_time"], None)),
+        ("ParType", ("", ["particle_type"], None)),
+        ("ParPUID", ("", ["particle_index"], None)),
+        ("ParPot", (pot_units, ["particle_gravitational_potential"], None)),
+        ("ParHalo", ("", ["particle_halo"], None)),
+        ("ParFlag", ("", ["particle_flag"], None)),
     )
 
     def __init__(self, ds, field_list):
