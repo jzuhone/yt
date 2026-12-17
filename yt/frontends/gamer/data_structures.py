@@ -12,6 +12,7 @@ from yt.utilities.cosmology import Cosmology
 from yt.utilities.file_handler import HDF5FileHandler
 
 from .definitions import (
+    eos_types,
     geometry_parameters,
     particle_field_exclusions,
     particle_type_names,
@@ -364,7 +365,7 @@ class GAMERDataset(Dataset):
         if parameters["Model"] == "Hydro":
             self.gamma = parameters["Gamma"]
             self.gamma_cr = self.parameters.get("CR_Gamma", None)
-            self.eos = parameters.get("EoS", 1)  # Assume gamma-law by default
+            self.eos = eos_types[parameters.get("EoS", 1)]  # Assume gamma-law by default
             # default to 0.6 for old data format
             self.mu = parameters.get(
                 "MolecularWeight", 0.6

@@ -3,6 +3,8 @@ from yt.fields.field_info_container import FieldInfoContainer
 from yt.fields.tensor_fields import setup_stress_energy_ideal
 from yt.funcs import mylog
 
+from .definitions import eos_types
+
 from .cfields import SRHDFields
 
 b_units = "code_magnetic"
@@ -110,8 +112,9 @@ class GAMERFieldInfo(FieldInfoContainer):
                 )
 
             # EOS functions
-            gamma = self.ds.gamma if self.ds.eos == 1 else 0.0
-            fgen = SRHDFields(self.ds.eos, gamma)
+            gamma = self.ds.gamma if self.ds.eos == "gamma" else 0.0
+            reverse_eos_type = {value: key for key, value in eos_types.items()}
+            fgen = SRHDFields(reverse_eos_type[self.ds.eos], gamma)
 
             # temperature fraction (kT/mc^2)
             def _temp_fraction(data):
